@@ -1,11 +1,64 @@
-<div align="center">
+# Hire And Launch
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+أنشئ تطبيق ويب عربي بسيط وعملي من صفحة واحدة (RTL) باسم «نخبة» لفرز السير الذاتية وتأهيل الموظفين الجدد.
 
-  <h1>Built with AI Studio</h2>
+1. قسم الإدخال (نموذج واضح):
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- حقل نصي قصير: "المسمى الوظيفي" (مثال افتراضي: محاسب مالي أول).
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- حقل نصي متعدد الأسطر: "متطلبات الوظيفة".
 
-</div>
+- حقل نصي متعدد الأسطر (مع خيار رفع/لصق نص السيرة): "السيرة الذاتية التجريبية".
+
+- حقل نصي متعدد الأسطر: "مقتطف دليل العمل الداخلي".
+
+- زر "تعبئة بيانات تجريبية" يملأ الحقول الأربعة تلقائياً بمثال (محاسب مالي أول، وسيرة مرشح تجريبي اسمه عمر حسن، ومقتطف دليل عمل أسبوع التهيئة) لتسهيل التجربة السريعة.
+
+- زر رئيسي: "تحليل السيرة وتوليد خطة التهيئة".
+
+2. قواعد التحقق (Validation):
+
+- إذا كان "المسمى الوظيفي" أو "متطلبات الوظيفة" أو "السيرة الذاتية التجريبية" فارغاً، امنع الإرسال وأظهر رسالة تنبيه حمراء واضحة: "يرجى إدخال المسمى الوظيفي ومتطلبات الوظيفة والسيرة الذاتية قبل التحليل".
+
+3. المعالجة بالمكوّن الذكي (AI):
+
+- عند الإرسال، أرسل المدخلات إلى نموذج الذكاء الاصطناعي ليُرجع النتيجة بصيغة JSON منظمة تحتوي على:
+
+  - نسبة التطابق (رقم من 0 إلى 100) بناءً على مطابقة السيرة لمتطلبات الوظيفة دون اختلاق معلومات.
+
+  - أبرز نقاط القوة (قائمة).
+
+  - أبرز نقاط النقص أو الفجوات (قائمة).
+
+  - 3 أسئلة مقابلة أولية مقترحة.
+
+  - خطة تهيئة مختصرة لأول أسبوع عمل مستندة حصرياً إلى مقتطف دليل العمل المدخل (مقسمة إلى اليوم 1-2 واليوم 3-5).
+
+- في حال تعذر التحليل أو كان المخرج غير صالح، أظهر رسالة تنبيه واضحة مع زر "إعادة المحاولة".
+
+4. قسم عرض النتيجة (في نفس الشاشة):
+
+- اعرض نسبة التطابق بشكل بارز، ثم بطاقات واضحة ومنظمة لكل من: نقاط القوة، نقاط النقص، أسئلة المقابلة الأولية، وخطة التهيئة للأسبوع الأول.
+
+- اجعل التصميم نظيفاً، سريعاً، باللغة العربية (اتجاه من اليمين لليسار)، وبدون أي مفاتيح API مكشوفة في الواجهة.
+
+This project was built with [Lovable](https://lovable.dev).
+
+## Build with Lovable
+
+Continue developing this project in the [Lovable editor](https://lovable.dev/projects/c6544d75-4859-4e76-8b71-7f10c8290670).
+
+- **Ship faster**: describe what you want to build and Lovable handles the code.
+- **Stay in sync**: every change made in Lovable is committed straight to this repository.
+- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
+
+## Development
+
+Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+
+```sh
+git clone <this-repository-url>
+cd <repository-name>
+npm i
+npm run dev
+```

@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1795970453863,
+      "tag": "0000_create_profiles_and_candidate_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795970612900,
+      "tag": "0001_restrict_profile_trigger_execution",
+      "breakpoints": true
+    }
+  ]
+}
