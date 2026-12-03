@@ -31,6 +31,7 @@ export type PdfCandidateEntry = {
     nextStep: string;
   };
   policyCompliance: BatchCandidateResult["result"]["policy_compliance"];
+  criteriaBreakdown: BatchCandidateResult["result"]["criteria_breakdown"];
   strengths: string[];
   gaps: string[];
   interviewQuestions: string[];
@@ -40,6 +41,7 @@ export type PdfCandidateEntry = {
 
 export type PdfReportPayload = {
   generatedAtLabel: string;
+  reportHeading: string;
   jobTitle: string;
   company: CompanyProfile;
   policyActive: boolean;
@@ -60,6 +62,8 @@ export function buildPdfReportPayload(params: {
   hiringPolicy?: HiringPolicy;
   hrDecisions?: Record<string, HrDecisionStatus>;
   hrNotes?: Record<string, string>;
+  anonymousMode?: boolean;
+  reportHeading?: string;
 }): PdfReportPayload {
   const company: CompanyProfile = {
     companyName: params.company.companyName.trim() || DEFAULT_COMPANY_PROFILE.companyName,
@@ -115,7 +119,7 @@ export function buildPdfReportPayload(params: {
 
     const policySummaryLabel =
       compliance.length === 0
-        ? "الوضع الافتراضي"
+        ? "السياسة القياسية للوظيفة"
         : missingMandatory > 0
           ? `فشل شرطاً إلزامياً (${missingAny} غير مستوفى)`
           : missingAny > 0
@@ -126,10 +130,14 @@ export function buildPdfReportPayload(params: {
       ? getHrDecisionLabel(hrDecisionStatus)
       : `توصية النظام: ${auto.label}`;
 
+    const displayName = params.anonymousMode
+      ? `مرشح مجهول الهوية #${(idx + 1).toLocaleString("ar")}`
+      : item.candidateName;
+
     return {
       rank: idx + 1,
       id: item.id,
-      candidateName: item.candidateName,
+      candidateName: displayName,
       matchScore: item.result.match_score,
       autoDecisionLabel: auto.label,
       autoDecisionTier: auto.tier,
@@ -140,6 +148,7 @@ export function buildPdfReportPayload(params: {
       policySummaryLabel,
       recommendation,
       policyCompliance: compliance,
+      criteriaBreakdown: item.result.criteria_breakdown ?? [],
       strengths: item.result.strengths,
       gaps: item.result.gaps,
       interviewQuestions: item.result.interview_questions,
@@ -158,6 +167,7 @@ export function buildPdfReportPayload(params: {
 
   return {
     generatedAtLabel,
+    reportHeading: params.reportHeading?.trim() || "التقرير النهائي لتحليل وترتيب المرشحين",
     jobTitle: params.jobTitle.trim() || "الوظيفة المعلنة",
     company,
     policyActive,
@@ -337,11 +347,7 @@ class PdfCanvasBuilder {
     this.ctx.fillStyle = "#ffffff";
     this.ctx.textAlign = "right";
     this.ctx.font = fontSpec(700, 34, true);
-    this.ctx.fillText(
-      "التقرير النهائي لتحليل وترتيب المرشحين",
-      PAGE_W - MARGIN_X - 28,
-      this.y + 24,
-    );
+    this.ctx.fillText(this.payload.reportHeading, PAGE_W - MARGIN_X - 28, this.y + 24);
     this.ctx.font = fontSpec(400, 20);
     this.ctx.fillStyle = "#e2efec";
     this.ctx.fillText(
@@ -690,6 +696,16 @@ class PdfCanvasBuilder {
     }
     this.y += recHeight + 22;
 
+    // Criteria Breakdown with Arabic Justification and Resume Evidence
+    if (c.criteriaBreakdown.length > 0) {
+      const breakdownLines = c.criteriaBreakdown.map((item) => {
+        const badge =
+          item.status === "met" ? "مستوفى" : item.status === "partial" ? "جزئي" : "غير مستوفى";
+        return `${item.criterion} (${item.score}% - ${badge}) — المبرر: ${item.justification} | الدليل من السيرة: "${item.evidence_quote}"`;
+      });
+      this.drawBulletSection("تفصيل الدرجات حسب معايير الوظيفة", breakdownLines, COLORS.primary);
+    }
+
     // Policy Compliance Checks
     if (c.policyCompliance.length > 0) {
       const items = c.policyCompliance.map((p) => {
@@ -789,6 +805,8 @@ export async function exportCandidatesPdfReport(params: {
   hiringPolicy?: HiringPolicy;
   hrDecisions?: Record<string, HrDecisionStatus>;
   hrNotes?: Record<string, string>;
+  anonymousMode?: boolean;
+  reportHeading?: string;
 }): Promise<{ fileName: string; pageCount: number }> {
   if (typeof window === "undefined" || typeof document === "undefined") {
     throw new Error("تصدير PDF متاح داخل المتصفح فقط.");

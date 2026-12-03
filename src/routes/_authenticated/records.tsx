@@ -1,8 +1,11 @@
+import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
-import { Archive, ArrowRight, FilePlus2, RefreshCw } from "lucide-react";
+import { Archive, ArrowRight, FilePlus2, RefreshCw, Search, X } from "lucide-react";
 import { AccountControls } from "@/components/account-controls";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { listCandidateRecords, type SavedAnalysis } from "@/lib/records.functions";
 
 const recordsQuery = queryOptions({
@@ -26,7 +29,10 @@ export const Route = createFileRoute("/_authenticated/records")({
         content: "أرشيف خاص يوثق تحليل كل مرشح وخطة تأهيله للأسبوع الأول.",
       },
       { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
+      { property: "og:site_name", content: "نخبة" },
+      { property: "og:image", content: "/og-image.jpg" },
+      { name: "twitter:card", content: "summary_large_image" },
+      { name: "twitter:image", content: "/og-image.jpg" },
     ],
   }),
   errorComponent: ({ error }) => (
@@ -46,8 +52,23 @@ export const Route = createFileRoute("/_authenticated/records")({
 const formatDate = (date: string) =>
   new Intl.DateTimeFormat("ar", { dateStyle: "medium" }).format(new Date(date));
 
+function normalizeArabicText(value: string): string {
+  return value.trim().toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+}
+
 function RecordsPage() {
   const { data: records, refetch, isRefetching } = useSuspenseQuery(recordsQuery);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const normalizedQuery = normalizeArabicText(searchQuery);
+  const filteredRecords = useMemo(() => {
+    if (!normalizedQuery) return records;
+    return records.filter(
+      (record) =>
+        normalizeArabicText(record.fullName).includes(normalizedQuery) ||
+        normalizeArabicText(record.jobTitle).includes(normalizedQuery),
+    );
+  }, [records, normalizedQuery]);
 
   return (
     <main className="min-h-screen pb-16">
@@ -61,25 +82,54 @@ function RecordsPage() {
         </div>
       </header>
       <div className="mx-auto max-w-6xl px-5 -mt-5">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-card p-4 shadow-soft">
-          <p className="text-sm text-muted-foreground">
-            {records.length.toLocaleString("ar")} مرشح محفوظ في حسابك
-          </p>
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void refetch()}
-              disabled={isRefetching}
-            >
-              <RefreshCw className={isRefetching ? "animate-spin" : ""} /> تحديث
-            </Button>
-            <Button asChild size="sm">
-              <Link to="/">
-                <FilePlus2 /> تحليل جديد
-              </Link>
-            </Button>
+        <div className="mb-6 space-y-3 rounded-2xl border bg-card p-4 shadow-soft">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground tabular-nums">
+              {normalizedQuery
+                ? `عرض ${filteredRecords.length.toLocaleString("ar")} من أصل ${records.length.toLocaleString("ar")} مرشح`
+                : `${records.length.toLocaleString("ar")} مرشح محفوظ في حسابك`}
+            </p>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetch()}
+                disabled={isRefetching}
+              >
+                <RefreshCw className={isRefetching ? "animate-spin" : ""} /> تحديث
+              </Button>
+              <Button asChild size="sm">
+                <Link to="/">
+                  <FilePlus2 /> تحليل جديد
+                </Link>
+              </Button>
+            </div>
           </div>
+          {records.length > 0 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Label htmlFor="cloud-records-search" className="sr-only">
+                البحث عن مرشح بالاسم أو المسمى الوظيفي
+              </Label>
+              <Input
+                id="cloud-records-search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ابحث عن مرشح بالاسم أو المسمى الوظيفي..."
+                className="ps-9 pe-9"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute end-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label="مسح البحث"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {records.length === 0 ? (
@@ -95,9 +145,18 @@ function RecordsPage() {
               </Link>
             </Button>
           </section>
+        ) : filteredRecords.length === 0 ? (
+          <section className="rounded-2xl border bg-card px-6 py-12 text-center shadow-soft space-y-3">
+            <p className="text-sm text-muted-foreground">
+              لا توجد نتائج مطابقة للبحث «{searchQuery.trim()}».
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={() => setSearchQuery("")}>
+              مسح البحث وعرض الكل
+            </Button>
+          </section>
         ) : (
           <div className="space-y-6">
-            {records.map((record) => (
+            {filteredRecords.map((record) => (
               <article
                 key={record.id}
                 className="overflow-hidden rounded-2xl border bg-card shadow-soft"

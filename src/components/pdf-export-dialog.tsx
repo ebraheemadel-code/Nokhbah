@@ -41,6 +41,8 @@ type PdfExportDialogProps = {
   ) => void;
   hrNotes: Record<string, string>;
   onHrNoteChange: (candidateId: string, note: string) => void;
+  anonymousMode?: boolean;
+  onExportAudit?: (details: string) => void;
 };
 
 export function PdfExportDialog({
@@ -56,6 +58,8 @@ export function PdfExportDialog({
   onHrDecisionChange,
   hrNotes,
   onHrNoteChange,
+  anonymousMode = false,
+  onExportAudit,
 }: PdfExportDialogProps) {
   const [draftCompany, setDraftCompany] = useState<CompanyProfile>(companyProfile);
   const [scope, setScope] = useState<"all" | string>("all");
@@ -97,8 +101,12 @@ export function PdfExportDialog({
         hiringPolicy,
         hrDecisions,
         hrNotes,
+        anonymousMode,
       });
 
+      onExportAudit?.(
+        `تصدير تقرير PDF النهائي (${targetResults.length} ${targetResults.length === 1 ? "مرشح" : "مرشحين"})`,
+      );
       toast.success(
         `تم تصدير تقرير PDF بنجاح (${pageCount.toLocaleString("ar")} ${pageCount === 1 ? "صفحة" : "صفحات"})`,
       );

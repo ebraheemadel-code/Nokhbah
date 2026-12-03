@@ -21,15 +21,17 @@ import {
   HIRING_POLICY_PRESETS,
   countActivePolicyRules,
   isCustomHiringPolicyActive,
-  resetHiringPolicy,
-  saveHiringPolicy,
   type HiringPolicy,
   type HiringPolicyPreset,
 } from "@/lib/hiring-policy";
+import { POLICY_EDIT_DENIED_MESSAGE } from "@/lib/workspace-auth";
 
 type HiringPolicyPanelProps = {
   policy: HiringPolicy;
   onChange: (next: HiringPolicy) => void;
+  canEditPolicies?: boolean;
+  onSavePolicy?: (next: HiringPolicy) => Promise<void> | void;
+  onResetPolicy?: () => Promise<void> | void;
 };
 
 const EXPERIENCE_CHOICES = [
@@ -46,15 +48,30 @@ const SUGGESTED_LANGUAGES = [
   "الإنجليزية بمستوى متقدم",
 ] as const;
 
-export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) {
+export function HiringPolicyPanel({
+  policy,
+  onChange,
+  canEditPolicies = true,
+  onSavePolicy,
+  onResetPolicy,
+}: HiringPolicyPanelProps) {
   const [open, setOpen] = useState(false);
   const [languageInput, setLanguageInput] = useState("");
   const [ruleInput, setRuleInput] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const isActive = isCustomHiringPolicyActive(policy);
   const activeCount = countActivePolicyRules(policy);
 
+  const denyEdit = () => {
+    toast.error(POLICY_EDIT_DENIED_MESSAGE);
+  };
+
   const updatePolicy = (patch: Partial<HiringPolicy>) => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
     onChange({
       ...policy,
       ...patch,
@@ -62,31 +79,71 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
     });
   };
 
-  const applyPreset = (preset: HiringPolicyPreset) => {
+  const applyPreset = async (preset: HiringPolicyPreset) => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
     const next: HiringPolicy = {
       ...preset.policy,
       activePresetId: preset.id,
     };
-    const saved = saveHiringPolicy(next);
-    onChange(saved);
-    toast.success(`تم تفعيل قالب «${preset.label}»`);
+    setSaving(true);
+    try {
+      await onSavePolicy?.(next);
+      onChange(next);
+      toast.success(`تم تفعيل قالب «${preset.label}»`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : POLICY_EDIT_DENIED_MESSAGE);
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleSave = () => {
-    const saved = saveHiringPolicy(policy);
-    onChange(saved);
-    toast.success("تم حفظ سياسة التوظيف الخاصة بالشركة");
+  const handleSave = async () => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSavePolicy?.(policy);
+      onChange(policy);
+      toast.success("تم حفظ سياسة التوظيف الخاصة بالشركة");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : POLICY_EDIT_DENIED_MESSAGE);
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleReset = () => {
-    const reset = resetHiringPolicy();
-    onChange(reset);
-    setLanguageInput("");
-    setRuleInput("");
-    toast.success("تمت إعادة ضبط سياسة التوظيف إلى الوضع الافتراضي");
+  const handleReset = async () => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
+    setSaving(true);
+    try {
+      if (onResetPolicy) {
+        await onResetPolicy();
+      } else {
+        onChange({ ...DEFAULT_HIRING_POLICY });
+      }
+      setLanguageInput("");
+      setRuleInput("");
+      toast.success("تمت إعادة ضبط سياسة التوظيف إلى السياسة القياسية للوظيفة");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : POLICY_EDIT_DENIED_MESSAGE);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const addLanguage = (raw: string) => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
     const clean = raw.trim();
     if (!clean) return;
     if (policy.languages.includes(clean)) {
@@ -98,10 +155,18 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
   };
 
   const removeLanguage = (lang: string) => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
     updatePolicy({ languages: policy.languages.filter((item) => item !== lang) });
   };
 
   const addMandatoryRule = (raw: string) => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
     const clean = raw.trim();
     if (!clean) return;
     if (policy.mandatoryRules.includes(clean)) {
@@ -113,6 +178,10 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
   };
 
   const removeMandatoryRule = (rule: string) => {
+    if (!canEditPolicies) {
+      denyEdit();
+      return;
+    }
     updatePolicy({ mandatoryRules: policy.mandatoryRules.filter((item) => item !== rule) });
   };
 
@@ -135,8 +204,9 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-display text-lg text-foreground">سياسة التوظيف الخاصة بالشركة</h3>
               <Badge variant={isActive ? "default" : "secondary"}>
-                {isActive ? "سياسة مخصصة مفعّلة" : "الوضع الافتراضي"}
+                {isActive ? "سياسة مخصصة مفعّلة" : "السياسة القياسية للوظيفة"}
               </Badge>
+              {!canEditPolicies && <Badge variant="outline">للقراءة فقط</Badge>}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
               {isActive
@@ -148,13 +218,23 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
 
         <CollapsibleTrigger asChild>
           <Button type="button" variant="outline" size="sm" className="whitespace-nowrap">
-            {open ? "إخفاء الإعدادات" : "تخصيص السياسة"}
+            {open ? "إخفاء السياسة" : canEditPolicies ? "تخصيص السياسة" : "عرض السياسة"}
             <ChevronDown className={`size-4 transition-transform ${open ? "rotate-180" : ""}`} />
           </Button>
         </CollapsibleTrigger>
       </div>
 
       <CollapsibleContent className="border-t px-4 pb-5 pt-4 space-y-5">
+        {!canEditPolicies && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-foreground"
+          >
+            <ShieldAlert className="size-4 shrink-0 text-amber-600" />
+            <span>{POLICY_EDIT_DENIED_MESSAGE}</span>
+          </div>
+        )}
+
         <div className="space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <Sparkles className="size-3.5 text-primary" />
@@ -167,8 +247,9 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
                 <button
                   key={preset.id}
                   type="button"
-                  onClick={() => applyPreset(preset)}
-                  className={`rounded-xl border p-3 text-right transition-colors ${
+                  disabled={!canEditPolicies || saving}
+                  onClick={() => void applyPreset(preset)}
+                  className={`rounded-xl border p-3 text-right transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                     selected
                       ? "border-primary bg-primary/5 ring-1 ring-primary"
                       : "bg-card hover:bg-muted/60"
@@ -192,6 +273,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
             <Input
               id="policy-education"
               value={policy.education}
+              disabled={!canEditPolicies || saving}
               onChange={(e) => updatePolicy({ education: e.target.value })}
               placeholder="مثال: بكالوريوس محاسبة أو إدارة أعمال، وشهادة CPA أو PMP"
               maxLength={500}
@@ -204,6 +286,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
             <Input
               id="policy-exp-field"
               value={policy.experienceField}
+              disabled={!canEditPolicies || saving}
               onChange={(e) => updatePolicy({ experienceField: e.target.value })}
               placeholder="مثال: المحاسبة العامة والإقفال الشهري أو تطوير الويب"
               maxLength={300}
@@ -225,6 +308,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
                   key={choice.value}
                   type="button"
                   size="sm"
+                  disabled={!canEditPolicies || saving}
                   variant={active ? "default" : "outline"}
                   onClick={() => updatePolicy({ minYearsExperience: choice.value })}
                   className="tabular-nums"
@@ -239,6 +323,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
                 type="number"
                 min={0}
                 max={40}
+                disabled={!canEditPolicies || saving}
                 value={policy.minYearsExperience}
                 onChange={(e) =>
                   updatePolicy({
@@ -259,6 +344,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
             <Input
               id="policy-language-input"
               value={languageInput}
+              disabled={!canEditPolicies || saving}
               onChange={(e) => setLanguageInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -274,7 +360,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
               type="button"
               variant="secondary"
               onClick={() => addLanguage(languageInput)}
-              disabled={!languageInput.trim()}
+              disabled={!canEditPolicies || saving || !languageInput.trim()}
             >
               <Plus /> إضافة لغة
             </Button>
@@ -285,8 +371,9 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
               <button
                 key={lang}
                 type="button"
+                disabled={!canEditPolicies || saving}
                 onClick={() => addLanguage(lang)}
-                className="rounded-md border bg-background px-2 py-1 text-xs text-foreground hover:bg-secondary"
+                className="rounded-md border bg-background px-2 py-1 text-xs text-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
               >
                 + {lang}
               </button>
@@ -300,14 +387,16 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
                   className="inline-flex items-center gap-1.5 rounded-lg border bg-background px-2.5 py-1 text-xs font-medium"
                 >
                   <span>{lang}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeLanguage(lang)}
-                    className="text-muted-foreground hover:text-destructive"
-                    aria-label={`حذف ${lang}`}
-                  >
-                    <X className="size-3.5" />
-                  </button>
+                  {canEditPolicies && (
+                    <button
+                      type="button"
+                      onClick={() => removeLanguage(lang)}
+                      className="text-muted-foreground hover:text-destructive"
+                      aria-label={`حذف ${lang}`}
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -320,6 +409,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
             <Input
               id="policy-rule-input"
               value={ruleInput}
+              disabled={!canEditPolicies || saving}
               onChange={(e) => setRuleInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -335,7 +425,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
               type="button"
               variant="secondary"
               onClick={() => addMandatoryRule(ruleInput)}
-              disabled={!ruleInput.trim()}
+              disabled={!canEditPolicies || saving || !ruleInput.trim()}
             >
               <Plus /> إضافة شرط
             </Button>
@@ -348,14 +438,16 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
                   className="flex items-center justify-between gap-2 rounded-lg border bg-background px-3 py-2 text-xs"
                 >
                   <span>{rule}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeMandatoryRule(rule)}
-                    className="shrink-0 text-muted-foreground hover:text-destructive"
-                    aria-label={`حذف الشرط ${rule}`}
-                  >
-                    <X className="size-3.5" />
-                  </button>
+                  {canEditPolicies && (
+                    <button
+                      type="button"
+                      onClick={() => removeMandatoryRule(rule)}
+                      className="shrink-0 text-muted-foreground hover:text-destructive"
+                      aria-label={`حذف الشرط ${rule}`}
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -367,6 +459,7 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
           <Textarea
             id="policy-custom-notes"
             rows={3}
+            disabled={!canEditPolicies || saving}
             value={policy.customNotes}
             onChange={(e) => updatePolicy({ customNotes: e.target.value })}
             placeholder="اكتب أو الصق أي قواعد أو تفضيلات إضافية تعتمدها الشركة في فرز المرشحين..."
@@ -380,13 +473,21 @@ export function HiringPolicyPanel({ policy, onChange }: HiringPolicyPanelProps) 
             type="button"
             variant="ghost"
             size="sm"
-            onClick={handleReset}
-            disabled={!isActive && JSON.stringify(policy) === JSON.stringify(DEFAULT_HIRING_POLICY)}
+            onClick={() => void handleReset()}
+            disabled={
+              !canEditPolicies ||
+              saving ||
+              (!isActive && JSON.stringify(policy) === JSON.stringify(DEFAULT_HIRING_POLICY))
+            }
           >
             <RotateCcw /> إعادة ضبط
           </Button>
-          <Button type="button" onClick={handleSave}>
-            <Save /> حفظ السياسة
+          <Button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={!canEditPolicies || saving}
+          >
+            <Save /> {saving ? "جارٍ الحفظ..." : "حفظ السياسة"}
           </Button>
         </div>
       </CollapsibleContent>

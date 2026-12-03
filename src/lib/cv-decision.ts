@@ -168,6 +168,17 @@ export function buildRecommendationSummary(
   return { primaryStrength, topGap, nextStep };
 }
 
+export function validateCandidateNameForSave(candidateName: string): string | null {
+  const clean = candidateName.trim();
+  if (!clean || /^مرشح(\s+[\d\u0660-\u0669]+)?$/.test(clean) || clean === "مرشح بدون اسم") {
+    return "يرجى إدخال اسم المرشح بشكل واضح قبل حفظ السجل.";
+  }
+  if (clean.length < 2) {
+    return "يجب أن يتكون اسم المرشح من حرفين على الأقل قبل الحفظ.";
+  }
+  return null;
+}
+
 export function formatCandidateReport(params: {
   candidateName: string;
   jobTitle: string;
@@ -198,6 +209,19 @@ export function formatCandidateReport(params: {
     `• خطوة المتابعة المقترحة: ${summary.nextStep}`,
   );
 
+  if (result.criteria_breakdown && result.criteria_breakdown.length > 0) {
+    lines.push("", "--- تفصيل الدرجات حسب معايير الوظيفة ---");
+    for (const item of result.criteria_breakdown) {
+      const statusText =
+        item.status === "met" ? "مستوفى" : item.status === "partial" ? "جزئي" : "غير مستوفى";
+      lines.push(
+        `• ${item.criterion} (${item.score}% - ${statusText})`,
+        `  المبرر: ${item.justification}`,
+        `  الدليل من السيرة: "${item.evidence_quote}"`,
+      );
+    }
+  }
+
   if (result.policy_compliance.length > 0) {
     lines.push("", "--- توافق مع سياسة الشركة ---");
     for (const item of result.policy_compliance) {
@@ -205,6 +229,8 @@ export function formatCandidateReport(params: {
         item.status === "met" ? "مستوفى" : item.status === "partial" ? "جزئي" : "غير مستوفى";
       lines.push(`• [${statusText}] ${item.rule} — ${item.note}`);
     }
+  } else {
+    lines.push("", "--- توافق مع سياسة الشركة ---", "• السياسة القياسية للوظيفة");
   }
 
   lines.push("", "--- نقاط القوة ---");

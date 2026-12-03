@@ -38,6 +38,30 @@ function splitRulePoints(clause: string): string[] {
     .filter((part) => part.length >= 4);
 }
 
+function buildNonSpoilingProhibitionQuestion(clause: string): string {
+  const withoutPrefix = clause
+    .replace(/^[^:]+:\s*/, "")
+    .replace(/^(?:يُمنع|يمنع|لا يجوز|محظور)\s+/i, "")
+    .trim();
+  const actionPart = withoutPrefix.split(/قبل|دون|إلا|خارج|بغير/)[0]?.trim();
+
+  if (actionPart && actionPart.length >= 6) {
+    return `طُلب منك أثناء العمل المباشرة في «${actionPart}» بشكل عاجل؛ ما التصرف الصحيح والشروط الواجب التحقق منها وفق دليل العمل؟`;
+  }
+  return "واجهت طلباً يتعارض مع ضوابط الصلاحيات والالتزام المنصوص عليها في دليل العمل؛ ما التصرف الصحيح الذي يلزمك به الدليل؟";
+}
+
+function buildNonSpoilingProcedureQuestion(clause: string): string {
+  if (clause.includes(":")) {
+    const heading = clause.slice(0, clause.indexOf(":")).trim();
+    if (heading.length >= 3) {
+      return `استناداً إلى دليل العمل الداخلي: ما الإجراءات أو الضوابط المطلوب تنفيذها بخصوص «${heading}»؟`;
+    }
+  }
+  const words = clause.split(/\s+/).slice(0, 4).join(" ");
+  return `استناداً إلى دليل العمل الداخلي المرفق: ما الخطوات المعتمدة عند التعامل مع «${words}»؟`;
+}
+
 export function extractHandbookScenarios(handbook: string): HandbookScenarioExtractionResult {
   const trimmed = handbook.trim();
   if (!trimmed) {
@@ -77,7 +101,7 @@ export function extractHandbookScenarios(handbook: string): HandbookScenarioExtr
       scenarios.push({
         id: `scenario-${i + 1}`,
         title: "موقف التزام بسياسة داخلية",
-        question: `بناءً على مقتطف دليل العمل المرفق: واجهت أثناء العمل حالة تتعلق بالبند التالي («${clause}»). ما التصرف الصحيح الذي يلزمك به دليل العمل؟`,
+        question: buildNonSpoilingProhibitionQuestion(clause),
         sourceExcerpt: clause,
         expectedPoints: points.length > 0 ? points : [clause],
       });
@@ -94,7 +118,7 @@ export function extractHandbookScenarios(handbook: string): HandbookScenarioExtr
       scenarios.push({
         id: `scenario-${i + 1}`,
         title: `تطبيق إجراء من دليل العمل (${scenarios.length + 1})`,
-        question: `استناداً إلى دليل العمل الداخلي المرفق: كيف تشرح وتطبّق الإجراء التالي أثناء مباشرة عملك: «${clause}»؟`,
+        question: buildNonSpoilingProcedureQuestion(clause),
         sourceExcerpt: clause,
         expectedPoints: points.length > 0 ? points : [clause],
       });
@@ -106,7 +130,7 @@ export function extractHandbookScenarios(handbook: string): HandbookScenarioExtr
     scenarios.push({
       id: "scenario-1",
       title: "سؤال تطبيقي من دليل العمل",
-      question: `بناءً على مقتطف دليل العمل المرفق، كيف تطبّق القاعدة التالية عملياً: «${fallbackClause}»؟`,
+      question: buildNonSpoilingProcedureQuestion(fallbackClause),
       sourceExcerpt: fallbackClause,
       expectedPoints: splitRulePoints(fallbackClause),
     });

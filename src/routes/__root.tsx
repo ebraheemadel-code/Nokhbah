@@ -77,16 +77,40 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
-    // Replace these placeholders with the app's name and description when first building the app.
-    // Each content route, / included, must still set its own head(). Never add og:image or
-    // twitter:image here: every page without its own would inherit the root's preview image.
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "نخبة — فرز السير الذاتية" },
+      { title: "نخبة — منصة فرز السير الذاتية وتأهيل الموظفين الجدد" },
+      {
+        name: "description",
+        content:
+          "منصة عربية متكاملة لفرز السير الذاتية وفق سياسة الشركة، ومقارنة المرشحين، وتنفيذ خطة الأسبوع الأول وتأهيل الموظفين الجدد.",
+      },
       { property: "og:type", content: "website" },
+      { property: "og:site_name", content: "نخبة" },
+      { property: "og:locale", content: "ar_SA" },
+      {
+        property: "og:title",
+        content: "نخبة — منصة فرز السير الذاتية وتأهيل الموظفين الجدد",
+      },
+      {
+        property: "og:description",
+        content:
+          "حلّل السير الذاتية بمعايير مبررة، قارن المرشحين جنباً إلى جنب، وأدر خطة تهيئة الأسبوع الأول ودليل الشركة الذكي.",
+      },
+      { property: "og:image", content: "/og-image.jpg" },
+      { property: "og:image:alt", content: "منصة نخبة لفرز السير الذاتية وتأهيل الموظفين الجدد" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@Lovable" },
+      {
+        name: "twitter:title",
+        content: "نخبة — منصة فرز السير الذاتية وتأهيل الموظفين الجدد",
+      },
+      {
+        name: "twitter:description",
+        content:
+          "فرز ذكي للسير الذاتية وفق سياسة التوظيف للشركة مع مقارنة المرشحين وتأهيل الأسبوع الأول.",
+      },
+      { name: "twitter:image", content: "/og-image.jpg" },
     ],
     links: [
       {
@@ -99,6 +123,21 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;700&family=Reem+Kufi:wght@600;700&display=swap",
       },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+    ],
+    scripts: [
+      {
+        type: "application/ld+json",
+        children: JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "WebApplication",
+          name: "نخبة",
+          applicationCategory: "BusinessApplication",
+          operatingSystem: "All",
+          inLanguage: "ar",
+          description:
+            "منصة عربية متكاملة لفرز السير الذاتية وفق سياسة الشركة ومقارنة المرشحين وتأهيل الموظفين الجدد.",
+        }),
+      },
     ],
   }),
   shellComponent: RootShell,

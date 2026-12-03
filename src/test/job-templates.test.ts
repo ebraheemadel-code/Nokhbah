@@ -63,4 +63,24 @@ describe("job templates store", () => {
     });
     expect(invalid.success).toBe(false);
   });
+
+  it("harmonizes default handbooks and upgrades legacy static dates", () => {
+    for (const tpl of DEFAULT_JOB_TEMPLATES) {
+      expect(tpl.handbook).toContain("Google Workspace");
+      expect(tpl.handbook).toContain("Slack");
+      expect(tpl.handbook).toContain("Notion");
+      expect(tpl.updatedAt).not.toBe("2026-11-01T09:00:00.000Z");
+    }
+
+    const legacyCopy = DEFAULT_JOB_TEMPLATES.map((tpl) => ({
+      ...tpl,
+      handbook: "نص قديم",
+      updatedAt: "2026-11-01T09:00:00.000Z",
+    }));
+    window.localStorage.setItem(JOB_TEMPLATES_STORAGE_KEY, JSON.stringify(legacyCopy));
+
+    const upgraded = loadJobTemplates();
+    expect(upgraded[0]?.updatedAt).toBe(DEFAULT_JOB_TEMPLATES[0]?.updatedAt);
+    expect(upgraded[0]?.handbook).toContain("Google Workspace");
+  });
 });

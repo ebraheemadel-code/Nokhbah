@@ -3,6 +3,7 @@ import {
   buildRecommendationSummary,
   formatCandidateReport,
   getAutoDecision,
+  validateCandidateNameForSave,
   validateScreeningInputs,
 } from "@/lib/cv-decision";
 import type { AnalysisResult } from "@/lib/analyze.functions";
@@ -17,6 +18,15 @@ const baseResult: AnalysisResult = {
     days_3_5: ["غير مذكور في دليل العمل المرفق"],
   },
   policy_compliance: [],
+  criteria_breakdown: [
+    {
+      criterion: "الخبرة في الإقفال الشهري",
+      score: 90,
+      status: "met",
+      justification: "يمتلك خبرة 6 سنوات متصلة في الإقفال الشهري وإعداد التقارير.",
+      evidence_quote: "خبرة 6 سنوات في الإقفال الشهري",
+    },
+  ],
 };
 
 describe("cv-decision helpers", () => {
@@ -48,6 +58,13 @@ describe("cv-decision helpers", () => {
     expect(validRes.ok).toBe(true);
   });
 
+  it("validates candidate name before saving", () => {
+    expect(validateCandidateNameForSave("")).toContain("اسم المرشح");
+    expect(validateCandidateNameForSave("مرشح 1")).toContain("اسم المرشح");
+    expect(validateCandidateNameForSave("أ")).toContain("حرفين");
+    expect(validateCandidateNameForSave("عمر حسن")).toBeNull();
+  });
+
   it("computes auto decision tiers accurately including critical mandatory policy failure", () => {
     expect(getAutoDecision(baseResult).tier).toBe("recommended");
     expect(getAutoDecision(baseResult).label).toBe("مُوصى به للمقابلة");
@@ -77,7 +94,7 @@ describe("cv-decision helpers", () => {
     expect(missingMandatory.label).toBe("غير مطابق للمتطلبات الأساسية");
   });
 
-  it("builds justified recommendation summary and formatted full report", () => {
+  it("builds justified recommendation summary and formatted full report with criteria breakdown", () => {
     const summary = buildRecommendationSummary(baseResult, "approved");
     expect(summary.primaryStrength).toContain("بكالوريوس محاسبة");
     expect(summary.topGap).toContain("CMA");
@@ -94,6 +111,7 @@ describe("cv-decision helpers", () => {
     expect(report).toContain("85%");
     expect(report).toContain("مُوصى به للمقابلة");
     expect(report).toContain("اعتماد للمقابلة");
+    expect(report).toContain("تفصيل الدرجات حسب معايير الوظيفة");
     expect(report).toContain("غير مذكور في دليل العمل المرفق");
   });
 });

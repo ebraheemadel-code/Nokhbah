@@ -31,6 +31,7 @@ const mockResults: BatchCandidateResult[] = [
           note: "يتوافق مع السيرة.",
         },
       ],
+      criteria_breakdown: [],
     },
   },
   {
@@ -53,6 +54,7 @@ const mockResults: BatchCandidateResult[] = [
           note: "المستوى مبتدئ.",
         },
       ],
+      criteria_breakdown: [],
     },
   },
 ];

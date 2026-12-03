@@ -12,6 +12,13 @@ export function getCvFileExtension(fileName: string): CvFileExtension | null {
     : null;
 }
 
+export const MIN_READABLE_PDF_CHARS = 20;
+export const SCANNED_PDF_ERROR_MESSAGE =
+  "تعذّر استخراج نص قابل للقراءة من ملف PDF؛ يبدو أن الملف مصوّر (Scan) أو لا يحتوي على طبقة نصية. يمكنك تفعيل التعرف الضوئي (OCR) أو نسخ نص السيرة الذاتية ولصقه أو رفع ملف DOCX أو TXT.";
+
+export const OCR_FAILED_ERROR_MESSAGE =
+  "تعذّرت قراءة ملف PDF المصوّر حتى بعد تشغيل التعرف الضوئي (OCR). تأكد من أن الملف غير تالف أو محمي بكلمة مرور وأن النص واضح، أو الصق السيرة يدوياً.";
+
 export function normalizeCvText(text: string): string {
   return text
     .replaceAll("\0", "")
@@ -19,6 +26,19 @@ export function normalizeCvText(text: string): string {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+export function countReadableCharacters(text: string): number {
+  return text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
+}
+
+export function isLikelyUnreadablePdfText(text: string): boolean {
+  const normalized = normalizeCvText(text);
+  if (!normalized) return true;
+  const readableCount = countReadableCharacters(normalized);
+  if (readableCount < MIN_READABLE_PDF_CHARS) return true;
+  const replacementChars = normalized.match(/\uFFFD/g)?.length ?? 0;
+  return replacementChars > readableCount * 0.25;
 }
 
 export function readFileAsBase64(file: File): Promise<string> {

@@ -1,79 +1,79 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { ResponsesInputItem } from "@lovable.dev/ai-gateway";
-import { ONBOARDING_SYSTEM_PROMPT, onboardingChatInputSchema } from "@/lib/onboarding";
+import {
+  findMatchingHandbookSections,
+  NOT_FOUND_IN_HANDBOOK_REPLY,
+  ONBOARDING_SYSTEM_PROMPT,
+  onboardingChatInputSchema,
+  type HandbookSection,
+} from "@/lib/onboarding";
 
-function normalizeArabicTokens(text: string): string[] {
-  const stopWords = new Set([
-    "ما",
-    "هي",
-    "هو",
-    "هل",
-    "متى",
-    "كيف",
-    "في",
-    "من",
-    "إلى",
-    "عن",
-    "على",
-    "و",
-    "أو",
-    "التي",
-    "الذي",
-    "نظام",
-    "خلال",
-    "يوجد",
-    "المتاحة",
-    "المطلوبة",
-    "الرسمية",
-  ]);
-  return text
-    .toLowerCase()
-    .replace(/[؟?!.,،:()"]/g, " ")
-    .split(/\s+/)
-    .map((word) => word.replace(/^ال/, ""))
-    .filter((word) => word.length >= 2 && !stopWords.has(word));
-}
-
-function answerFromGuide(guide: string, question: string): string {
-  const tokens = normalizeArabicTokens(question);
-  const sections = guide
-    .split(/\r?\n\s*\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const scored = sections
-    .map((section) => {
-      const normalizedSection = section.toLowerCase();
-      let score = 0;
-      for (const token of tokens) {
-        if (normalizedSection.includes(token)) score += 1;
-      }
-      return { section, score };
-    })
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score);
-
-  if (scored.length === 0) {
-    return "عذراً، هذه المعلومة غير مدرجة حالياً في دليل الشركة المعتمد. يُرجى التواصل مع قسم الموارد البشرية عبر **hr@company.com** للحصول على الإجابة الدقيقة.";
+function answerFromGuide(
+  guide: string,
+  question: string,
+): {
+  reply: string;
+  matchedSections: HandbookSection[];
+  found: boolean;
+} {
+  const matchedSections = findMatchingHandbookSections(guide, question);
+  if (matchedSections.length === 0) {
+    return {
+      reply: NOT_FOUND_IN_HANDBOOK_REPLY,
+      matchedSections: [],
+      found: false,
+    };
   }
 
-  const lines = scored
-    .slice(0, 2)
-    .flatMap((entry) => entry.section.split(/\r?\n/))
-    .map((line) => line.replace(/^[\s\-•*]+/, "").trim())
-    .filter((line) => line && !line.endsWith(":"));
+  const lines = matchedSections.flatMap((entry) =>
+    entry.body
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^[\s\-•*]+/, "").trim())
+      .filter((line) => line && !line.endsWith(":")),
+  );
+
+  const sectionCitation = matchedSections.map((s) => `القسم ${s.number}: ${s.title}`).join("، ");
 
   if (lines.length === 0) {
-    return scored[0]!.section;
+    return {
+      reply: `بناءً على دليل الشركة المعتمد (${sectionCitation}):\n\n${matchedSections[0]!.fullText}`,
+      matchedSections,
+      found: true,
+    };
   }
 
-  return `بناءً على دليل الشركة المعتمد:\n\n${lines.map((line) => `- ${line}`).join("\n")}`;
+  return {
+    reply: `بناءً على دليل الشركة المعتمد (${sectionCitation}):\n\n${lines.map((line) => `- ${line}`).join("\n")}`,
+    matchedSections,
+    found: true,
+  };
+}
+
+function buildSectionHeaders(matchedSections: HandbookSection[], found: boolean): HeadersInit {
+  const compact = matchedSections.map((s) => ({ number: s.number, title: s.title }));
+  return {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Handbook-Sections": encodeURIComponent(JSON.stringify(compact)),
+    "X-Handbook-Found": found ? "1" : "0",
+  };
 }
 
 export const Route = createFileRoute("/api/onboarding-chat")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        try {
+          const { verifyBearerRequestUser } = await import("@/lib/security-store.server");
+          await verifyBearerRequestUser(request);
+        } catch {
+          return Response.json(
+            { error: "يجب تسجيل الدخول أولاً لاستخدام المساعد الذكي." },
+            { status: 401 },
+          );
+        }
+
         let body: unknown;
         try {
           body = await request.json();
@@ -89,21 +89,22 @@ export const Route = createFileRoute("/api/onboarding-chat")({
           );
         }
 
+        const matchedSections = findMatchingHandbookSections(
+          parsed.data.guide,
+          parsed.data.question,
+        );
+
         if (!process.env["LOVABLE_API_KEY"]?.trim()) {
-          const reply = answerFromGuide(parsed.data.guide, parsed.data.question);
+          const local = answerFromGuide(parsed.data.guide, parsed.data.question);
           const encoder = new TextEncoder();
           const output = new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(encoder.encode(reply));
+              controller.enqueue(encoder.encode(local.reply));
               controller.close();
             },
           });
           return new Response(output, {
-            headers: {
-              "Content-Type": "text/plain; charset=utf-8",
-              "Cache-Control": "no-store",
-              "X-Content-Type-Options": "nosniff",
-            },
+            headers: buildSectionHeaders(local.matchedSections, local.found),
           });
         }
 
@@ -118,10 +119,15 @@ export const Route = createFileRoute("/api/onboarding-chat")({
               : { role: "user", content: message.text },
           );
 
+          const sectionHint =
+            matchedSections.length > 0
+              ? `\n\nالأقسام الأقرب لسؤال الموظف: ${matchedSections.map((s) => `القسم ${s.number} (${s.title})`).join("، ")}. اذكر رقم القسم المرجعي المستخدم في إجابتك.`
+              : `\n\nتنبيه: قد لا توجد إجابة صريحة لهذا السؤال في الدليل؛ إن لم تجدها نصاً، لا تخمّن ووجّه الموظف للتواصل مع الموارد البشرية (hr@company.com).`;
+
           const stream = await streamResponse(
             {
               model: "openai/gpt-6-astra",
-              instructions: `${ONBOARDING_SYSTEM_PROMPT}\n\nدليل الشركة المعتمد:\n${parsed.data.guide}`,
+              instructions: `${ONBOARDING_SYSTEM_PROMPT}${sectionHint}\n\nدليل الشركة المعتمد:\n${parsed.data.guide}`,
               input: [...history, { role: "user", content: parsed.data.question }],
             },
             { signal: request.signal },
@@ -147,11 +153,7 @@ export const Route = createFileRoute("/api/onboarding-chat")({
           });
 
           return new Response(output, {
-            headers: {
-              "Content-Type": "text/plain; charset=utf-8",
-              "Cache-Control": "no-store",
-              "X-Content-Type-Options": "nosniff",
-            },
+            headers: buildSectionHeaders(matchedSections, matchedSections.length > 0),
           });
         } catch (error) {
           console.error("Onboarding chat failed", error);

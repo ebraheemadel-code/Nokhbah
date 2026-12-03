@@ -142,7 +142,7 @@ export function resetHiringPolicy(): HiringPolicy {
 
 export function formatHiringPolicyForPrompt(policy: HiringPolicy): string {
   if (!isCustomHiringPolicyActive(policy)) {
-    return "(الوضع الافتراضي: لا توجد سياسة مخصصة للشركة؛ قيّم بناءً على متطلبات الوظيفة فقط.)";
+    return "(السياسة القياسية للوظيفة: لا توجد سياسة مخصصة للشركة؛ قيّم بناءً على متطلبات الوظيفة فقط.)";
   }
 
   const parts: string[] = [];

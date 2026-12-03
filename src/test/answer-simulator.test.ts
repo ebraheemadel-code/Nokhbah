@@ -27,7 +27,8 @@ describe("handbook answer simulator", () => {
         s.sourceExcerpt.includes("يُمنع اعتماد أي قيد مالي"),
       );
       expect(prohibitionScenario).toBeDefined();
-      expect(prohibitionScenario?.question).toContain("يُمنع اعتماد أي قيد مالي");
+      expect(prohibitionScenario?.question).toContain("اعتماد أي قيد مالي");
+      expect(prohibitionScenario?.question).not.toContain("قبل إكمال تدريب الصلاحيات");
     }
   });
 });

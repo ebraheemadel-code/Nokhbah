@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatStatus } from "ai";
 import { nanoid } from "nanoid";
-import { BookOpenCheck, BookOpen, Building2, RefreshCw, Trash2 } from "lucide-react";
+import {
+  BookOpen,
+  BookOpenCheck,
+  Building2,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import assistantMark from "@/assets/nukhba-assistant.svg";
@@ -22,12 +32,23 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { supabase } from "@/integrations/supabase/client";
 import { DEFAULT_COMPANY_GUIDE, QUICK_QUESTIONS, WELCOME_MESSAGE } from "@/lib/onboarding";
+import { POLICY_EDIT_DENIED_MESSAGE } from "@/lib/workspace-auth";
+
+type SectionCitation = {
+  number: number;
+  title: string;
+};
 
 type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   parts: [{ type: "text"; text: string }];
+  citedSections?: SectionCitation[];
+  notFoundInHandbook?: boolean;
+  feedback?: "helpful" | "not_helpful";
+  sourceQuestion?: string;
 };
 
 const welcomeMessage = (): ChatMessage => ({
@@ -36,9 +57,45 @@ const welcomeMessage = (): ChatMessage => ({
   parts: [{ type: "text", text: WELCOME_MESSAGE }],
 });
 
-export function OnboardingAssistant() {
-  const [draftGuide, setDraftGuide] = useState(DEFAULT_COMPANY_GUIDE);
-  const [activeGuide, setActiveGuide] = useState(DEFAULT_COMPANY_GUIDE);
+type OnboardingAssistantProps = {
+  companyName?: string;
+  companyHandbook?: string;
+  canEditHandbook?: boolean;
+  onHandbookUpdate?: (nextGuide: string) => Promise<void> | void;
+  syncedHandbookTitle?: string;
+  syncedHandbook?: string;
+};
+
+function parseSectionHeader(rawHeader: string | null): SectionCitation[] {
+  if (!rawHeader) return [];
+  try {
+    const parsed = JSON.parse(decodeURIComponent(rawHeader)) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SectionCitation =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as { number?: unknown }).number === "number" &&
+          typeof (item as { title?: unknown }).title === "string",
+      )
+      .slice(0, 3);
+  } catch {
+    return [];
+  }
+}
+
+export function OnboardingAssistant({
+  companyName,
+  companyHandbook,
+  canEditHandbook = true,
+  onHandbookUpdate,
+  syncedHandbookTitle,
+  syncedHandbook,
+}: OnboardingAssistantProps = {}) {
+  const initialGuide = companyHandbook?.trim() || DEFAULT_COMPANY_GUIDE;
+  const [draftGuide, setDraftGuide] = useState(initialGuide);
+  const [activeGuide, setActiveGuide] = useState(initialGuide);
   const [messages, setMessages] = useState<ChatMessage[]>(() => [welcomeMessage()]);
   const [input, setInput] = useState("");
   const [status, setStatus] = useState<ChatStatus>("ready");
@@ -48,22 +105,61 @@ export function OnboardingAssistant() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isGenerating = status === "submitted" || status === "streaming";
 
+  useEffect(() => {
+    if (companyHandbook?.trim()) {
+      setDraftGuide(companyHandbook);
+      setActiveGuide(companyHandbook);
+    }
+  }, [companyHandbook]);
+
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const focusComposer = () => {
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
-  const updateGuide = () => {
+  const updateGuide = async () => {
+    if (!canEditHandbook) {
+      toast.error(POLICY_EDIT_DENIED_MESSAGE);
+      return;
+    }
     const guide = draftGuide.trim();
     if (!guide) {
       toast.error("لا يمكن تحديث الدليل وهو فارغ.");
       return;
     }
-    setActiveGuide(guide);
-    toast.success("تم تحديث الدليل", {
-      description: "سيستخدم المساعد هذه النسخة في الإجابات القادمة.",
-    });
+    try {
+      await onHandbookUpdate?.(guide);
+      setActiveGuide(guide);
+      toast.success("تم تحديث دليل الشركة", {
+        description: "سيستخدم المساعد هذه النسخة المحدّثة في الإجابات القادمة.",
+      });
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : POLICY_EDIT_DENIED_MESSAGE);
+    }
+  };
+
+  const mergeRoleHandbook = async () => {
+    if (!canEditHandbook) {
+      toast.error(POLICY_EDIT_DENIED_MESSAGE);
+      return;
+    }
+    const snippet = syncedHandbook?.trim();
+    if (!snippet) return;
+    const baseWithoutRoleHeader = (companyHandbook?.trim() || DEFAULT_COMPANY_GUIDE).trim();
+    const merged = `${baseWithoutRoleHeader}\n\nالقسم 6: مهام وتفاصيل الوظيفة الحالية (${syncedHandbookTitle?.trim() || "الوظيفة"}):\n${snippet}`;
+    try {
+      await onHandbookUpdate?.(merged);
+      setDraftGuide(merged);
+      setActiveGuide(merged);
+      toast.success(
+        syncedHandbookTitle
+          ? `تمت مزامنة دليل الشركة مع متطلبات تهيئة «${syncedHandbookTitle}»`
+          : "تمت مزامنة دليل الشركة مع مقتطف دليل العمل الحالي",
+      );
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : POLICY_EDIT_DENIED_MESSAGE);
+    }
   };
 
   const clearChat = () => {
@@ -75,6 +171,100 @@ export function OnboardingAssistant() {
     setStatus("ready");
     setActiveAssistantId(null);
     focusComposer();
+  };
+
+  const executeAssistantRequest = async (params: {
+    question: string;
+    assistantId: string;
+    history: Array<{ role: "user" | "assistant"; text: string }>;
+  }) => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
+      }
+
+      const response = await fetch("/api/onboarding-chat", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          guide: activeGuide,
+          question: params.question,
+          history: params.history,
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error ?? "تعذّر الاتصال بالمساعد الذكي.");
+      }
+
+      const headerSections = parseSectionHeader(response.headers.get("X-Handbook-Sections"));
+      const headerFound = response.headers.get("X-Handbook-Found") === "1";
+
+      setStatus("streaming");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let answer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        answer += decoder.decode(value, { stream: true });
+        const partial = answer;
+        setMessages((previous) =>
+          previous.map((message) =>
+            message.id === params.assistantId
+              ? { ...message, parts: [{ type: "text", text: partial }] }
+              : message,
+          ),
+        );
+      }
+      answer += decoder.decode();
+      if (!answer.trim()) throw new Error("لم يصل نص للإجابة. أعد المحاولة.");
+
+      const looksNotFound =
+        !headerFound ||
+        answer.includes("غير موجودة") ||
+        answer.includes("غير مدرجة") ||
+        answer.includes("hr@company.com");
+
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === params.assistantId
+            ? {
+                ...message,
+                parts: [{ type: "text", text: answer }],
+                citedSections: looksNotFound ? [] : headerSections,
+                notFoundInHandbook: looksNotFound && headerSections.length === 0,
+              }
+            : message,
+        ),
+      );
+      setStatus("ready");
+    } catch (caught) {
+      if (caught instanceof DOMException && caught.name === "AbortError") {
+        setMessages((previous) =>
+          previous.filter(
+            (message) =>
+              message.id !== params.assistantId || message.parts[0].text.trim().length > 0,
+          ),
+        );
+        setStatus("ready");
+      } else {
+        setError(caught instanceof Error ? caught.message : "تعذّر توليد الإجابة حالياً.");
+        setStatus("ready");
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setActiveAssistantId(null);
+      focusComposer();
+    }
   };
 
   const send = async (rawQuestion: string) => {
@@ -99,6 +289,7 @@ export function OnboardingAssistant() {
       id: assistantId,
       role: "assistant",
       parts: [{ type: "text", text: "" }],
+      sourceQuestion: question,
     };
 
     setMessages((previous) => [...previous, userMessage, assistantMessage]);
@@ -108,59 +299,74 @@ export function OnboardingAssistant() {
     setActiveAssistantId(assistantId);
     focusComposer();
 
-    const controller = new AbortController();
-    abortRef.current = controller;
+    await executeAssistantRequest({ question, assistantId, history });
+  };
 
-    try {
-      const response = await fetch("/api/onboarding-chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ guide: activeGuide, question, history }),
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) {
-        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(payload?.error ?? "تعذّر الاتصال بالمساعد الذكي.");
-      }
+  const regenerateAnswer = async (assistantMessageId: string) => {
+    if (isGenerating) return;
+    const idx = messages.findIndex((m) => m.id === assistantMessageId);
+    if (idx < 0) return;
 
-      setStatus("streaming");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let answer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        answer += decoder.decode(value, { stream: true });
-        const partial = answer;
-        setMessages((previous) =>
-          previous.map((message) =>
-            message.id === assistantId
-              ? { ...message, parts: [{ type: "text", text: partial }] }
-              : message,
-          ),
-        );
+    const targetMsg = messages[idx]!;
+    let question = targetMsg.sourceQuestion?.trim() ?? "";
+    if (!question) {
+      for (let i = idx - 1; i >= 0; i--) {
+        if (messages[i]!.role === "user") {
+          question = messages[i]!.parts[0].text.trim();
+          break;
+        }
       }
-      answer += decoder.decode();
-      if (!answer.trim()) throw new Error("لم يصل نص للإجابة. أعد المحاولة.");
-      setStatus("ready");
-    } catch (caught) {
-      if (caught instanceof DOMException && caught.name === "AbortError") {
-        setMessages((previous) =>
-          previous.filter(
-            (message) => message.id !== assistantId || message.parts[0].text.trim().length > 0,
-          ),
-        );
-        setStatus("ready");
-      } else {
-        setError(caught instanceof Error ? caught.message : "تعذّر توليد الإجابة حالياً.");
-        setStatus("ready");
-      }
-    } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setActiveAssistantId(null);
-      focusComposer();
     }
+    if (!question) return;
+
+    const history = messages
+      .slice(0, idx)
+      .filter((m) => m.id !== "welcome" && m.parts[0].text.trim())
+      .slice(-10)
+      .map((m) => ({ role: m.role, text: m.parts[0].text }));
+
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === assistantMessageId
+          ? {
+              ...m,
+              parts: [{ type: "text", text: "" }],
+              citedSections: [],
+              notFoundInHandbook: false,
+              sourceQuestion: question,
+            }
+          : m,
+      ),
+    );
+    setError(null);
+    setStatus("submitted");
+    setActiveAssistantId(assistantMessageId);
+
+    await executeAssistantRequest({
+      question,
+      assistantId: assistantMessageId,
+      history,
+    });
+  };
+
+  const setFeedback = (assistantMessageId: string, feedback: "helpful" | "not_helpful") => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === assistantMessageId
+          ? m.feedback === feedback
+            ? (() => {
+                const { feedback: _removed, ...rest } = m;
+                return rest;
+              })()
+            : { ...m, feedback }
+          : m,
+      ),
+    );
+    toast.success(
+      feedback === "helpful"
+        ? "شكراً لتقييمك الإيجابي؛ يساعدنا ذلك في تحسين دقة دليل التهيئة."
+        : "تم تسجيل ملاحظتك؛ يُرجى مراجعة قسم الموارد البشرية لتحديث الدليل إذا لزم.",
+    );
   };
 
   return (
@@ -178,34 +384,69 @@ export function OnboardingAssistant() {
               <h2 id="guide-title" className="font-display text-xl">
                 دليل الشركة وسياسات العمل
               </h2>
-              <p className="mt-1 text-sm text-muted-foreground">المصدر الوحيد لإجابات المساعد</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {companyName ? `${companyName} — ` : ""}المصدر الوحيد لإجابات المساعد
+              </p>
             </div>
           </div>
-          <Badge variant="secondary" className="gap-1.5">
-            <Building2 className="size-3.5" /> دليل قابل للتعديل
-          </Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            {canEditHandbook && syncedHandbook?.trim() && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void mergeRoleHandbook()}
+                className="text-xs whitespace-nowrap"
+              >
+                دمج دليل الوظيفة الحالية
+              </Button>
+            )}
+            <Badge variant="secondary" className="gap-1.5">
+              <Building2 className="size-3.5" />
+              {canEditHandbook ? "دليل قابل للتعديل" : "للقراءة فقط"}
+            </Badge>
+          </div>
         </div>
 
+        {!canEditHandbook && (
+          <div
+            role="status"
+            className="mb-4 flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-foreground"
+          >
+            <ShieldAlert className="size-4 shrink-0 text-amber-600" />
+            <span>{POLICY_EDIT_DENIED_MESSAGE}</span>
+          </div>
+        )}
+
         <div className="space-y-2">
-          <Label htmlFor="company-guide">عدّل السياسات أو الصق دليل شركتك</Label>
+          <Label htmlFor="company-guide">
+            {canEditHandbook ? "عدّل السياسات أو الصق دليل شركتك" : "نسخة الدليل المعتمدة للشركة"}
+          </Label>
           <Textarea
             id="company-guide"
             value={draftGuide}
-            onChange={(event) => setDraftGuide(event.target.value)}
-            className="min-h-[510px] resize-y leading-7"
+            onChange={(event) => canEditHandbook && setDraftGuide(event.target.value)}
+            readOnly={!canEditHandbook}
+            className="min-h-[460px] resize-y leading-7"
             maxLength={20000}
             spellCheck={false}
           />
           <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
             <span>{draftGuide.length.toLocaleString("ar")} / 20,000 حرف</span>
-            {draftGuide.trim() !== activeGuide && (
+            {canEditHandbook && draftGuide.trim() !== activeGuide.trim() && (
               <span className="text-accent-foreground">تعديلات لم تُحدّث بعد</span>
             )}
           </div>
         </div>
-        <Button className="mt-4 w-full" onClick={updateGuide} disabled={!draftGuide.trim()}>
-          <RefreshCw /> تحديث الدليل
-        </Button>
+        {canEditHandbook && (
+          <Button
+            className="mt-4 w-full"
+            onClick={() => void updateGuide()}
+            disabled={!draftGuide.trim()}
+          >
+            <RefreshCw /> تحديث الدليل
+          </Button>
+        )}
       </section>
 
       <section
@@ -219,7 +460,9 @@ export function OnboardingAssistant() {
               <h2 id="assistant-title" className="truncate font-display text-lg">
                 مساعد نخبة الذكي
               </h2>
-              <p className="truncate text-xs text-muted-foreground">إجابات فورية من دليل شركتك</p>
+              <p className="truncate text-xs text-muted-foreground">
+                إجابات موثقة بأرقام أقسام دليل {companyName || "الشركة"}
+              </p>
             </div>
           </div>
           <Button
@@ -237,6 +480,8 @@ export function OnboardingAssistant() {
             {messages.map((message) => {
               const text = message.parts[0].text;
               const isWaiting = message.id === activeAssistantId && !text;
+              const isWelcome = message.id === "welcome";
+
               return message.role === "user" ? (
                 <Message key={message.id} from="user" className="max-w-[88%]">
                   <MessageContent className="group-[.is-user]:bg-primary group-[.is-user]:leading-7 group-[.is-user]:text-primary-foreground">
@@ -255,7 +500,7 @@ export function OnboardingAssistant() {
                   <Message from="assistant" className="min-w-0 max-w-full flex-1">
                     <MessageContent className="w-full leading-7">
                       {isWaiting ? (
-                        <Shimmer className="py-2">أراجع دليل الشركة وأكتب الإجابة...</Shimmer>
+                        <Shimmer className="py-2">أراجع أقسام دليل الشركة وأكتب الإجابة...</Shimmer>
                       ) : (
                         message.parts.map((part, index) => (
                           <MessageResponse
@@ -266,9 +511,60 @@ export function OnboardingAssistant() {
                           </MessageResponse>
                         ))
                       )}
-                      {text && (
-                        <div className="mt-3 inline-flex w-fit items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
-                          <BookOpen className="size-3" /> المصدر: دليل سياسات الشركة
+                      {text && !isWelcome && (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
+                          <div className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
+                            <BookOpen className="size-3 shrink-0" />
+                            {message.citedSections && message.citedSections.length > 0 ? (
+                              <span>
+                                المرجع:{" "}
+                                {message.citedSections
+                                  .map((s) => `القسم ${s.number.toLocaleString("ar")} (${s.title})`)
+                                  .join(" · ")}
+                              </span>
+                            ) : message.notFoundInHandbook ? (
+                              <span>غير مدرج في الدليل — يُنصح بالتواصل مع الموارد البشرية</span>
+                            ) : (
+                              <span>المصدر: دليل سياسات الشركة</span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={isGenerating}
+                              onClick={() => void regenerateAnswer(message.id)}
+                              className="h-7 px-2 text-[11px] whitespace-nowrap"
+                            >
+                              <RotateCcw className="size-3" /> إعادة توليد الإجابة
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={message.feedback === "helpful" ? "default" : "outline"}
+                              aria-pressed={message.feedback === "helpful"}
+                              onClick={() => setFeedback(message.id, "helpful")}
+                              className="h-7 px-2 text-[11px] whitespace-nowrap"
+                              aria-label="تقييم الإجابة بأنها مفيدة"
+                            >
+                              <ThumbsUp className="size-3" /> مفيد
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={
+                                message.feedback === "not_helpful" ? "destructive" : "outline"
+                              }
+                              aria-pressed={message.feedback === "not_helpful"}
+                              onClick={() => setFeedback(message.id, "not_helpful")}
+                              className="h-7 px-2 text-[11px] whitespace-nowrap"
+                              aria-label="تقييم الإجابة بأنها غير مفيدة"
+                            >
+                              <ThumbsDown className="size-3" /> غير مفيد
+                            </Button>
+                          </div>
                         </div>
                       )}
                     </MessageContent>
@@ -337,7 +633,8 @@ export function OnboardingAssistant() {
             </PromptInputFooter>
           </PromptInput>
           <p className="mt-2 text-center text-[11px] text-muted-foreground">
-            يجيب المساعد من الدليل فقط، ويقترح التواصل مع الموارد البشرية عند غياب المعلومة.
+            يجيب المساعد من الدليل فقط مع رقم القسم المرجعي، ويوجّهك للموارد البشرية عند غياب
+            المعلومة.
           </p>
         </div>
       </section>

@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   DEFAULT_HIRING_POLICY,
   formatHiringPolicyForPrompt,
@@ -14,6 +15,7 @@ import {
   type AnswerEvaluationResult,
 } from "@/lib/answer-simulator";
 import { MIN_CV_LENGTH, MIN_REQUIREMENTS_LENGTH } from "@/lib/cv-decision";
+import { redactCandidatePiiForModel } from "@/lib/pii-redaction";
 
 export const policyComplianceItemSchema = z.object({
   rule: z.string(),
@@ -22,12 +24,22 @@ export const policyComplianceItemSchema = z.object({
 });
 export type PolicyComplianceItem = z.infer<typeof policyComplianceItemSchema>;
 
+export const criterionBreakdownSchema = z.object({
+  criterion: z.string(),
+  score: z.number().min(0).max(100),
+  status: z.enum(["met", "partial", "missing"]),
+  justification: z.string(),
+  evidence_quote: z.string(),
+});
+export type CriterionBreakdownItem = z.infer<typeof criterionBreakdownSchema>;
+
 const inputSchema = z.object({
   title: z.string().trim().min(1).max(200),
   requirements: z.string().trim().min(1).max(8000),
   cv: z.string().trim().min(1).max(20000),
   handbook: z.string().trim().max(12000),
   hiringPolicy: hiringPolicySchema.optional(),
+  candidateName: z.string().trim().max(200).optional(),
 });
 
 const batchCandidateInputSchema = z.object({
@@ -51,6 +63,7 @@ export const resultSchema = z.object({
   interview_questions: z.array(z.string()),
   onboarding: z.object({ days_1_2: z.array(z.string()), days_3_5: z.array(z.string()) }),
   policy_compliance: z.array(policyComplianceItemSchema).default([]),
+  criteria_breakdown: z.array(criterionBreakdownSchema).default([]),
 });
 export type AnalysisResult = z.infer<typeof resultSchema>;
 
@@ -59,6 +72,7 @@ export type BatchCandidateResult = {
   candidateName: string;
   cv: string;
   result: AnalysisResult;
+  redactedCategories?: string[];
 };
 
 const list = { type: "array", items: { type: "string" } };
@@ -72,6 +86,7 @@ const schema = {
     "interview_questions",
     "onboarding",
     "policy_compliance",
+    "criteria_breakdown",
   ],
   properties: {
     match_score: { type: "number" },
@@ -97,14 +112,71 @@ const schema = {
         },
       },
     },
+    criteria_breakdown: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["criterion", "score", "status", "justification", "evidence_quote"],
+        properties: {
+          criterion: { type: "string" },
+          score: { type: "number" },
+          status: { type: "string", enum: ["met", "partial", "missing"] },
+          justification: { type: "string" },
+          evidence_quote: { type: "string" },
+        },
+      },
+    },
   },
 };
 
+function normalizeArabicDigits(text: string): string {
+  return text
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, ".");
+}
+
+const BILINGUAL_EQUIVALENTS: ReadonlyArray<readonly string[]> = [
+  ["بكالوريوس", "bachelor", "b.sc", "bsc", "bs", "ba"],
+  ["ماجستير", "master", "m.sc", "msc", "mba"],
+  ["محاسبة", "محاسب", "accounting", "accountant"],
+  ["مالية", "مالي", "finance", "financial"],
+  ["إدارة", "ادارة", "management", "administration"],
+  ["excel", "إكسل", "اكسل"],
+  ["oracle", "أوراكل", "اوراكل"],
+  ["sap", "ساب"],
+  ["react", "رياكت"],
+  ["typescript", "تايب سكريبت"],
+  ["english", "إنجليزية", "انجليزية", "إنجليزي", "انجليزي"],
+  ["arabic", "عربية", "عربي"],
+  ["cpa", "socpa", "cma", "pmp"],
+];
+
+function expandBilingualLower(text: string): string {
+  const normalized = normalizeArabicDigits(text).toLowerCase();
+  const extras: string[] = [];
+  for (const group of BILINGUAL_EQUIVALENTS) {
+    if (group.some((term) => normalized.includes(term))) {
+      extras.push(...group);
+    }
+  }
+  return extras.length > 0 ? `${normalized} ${extras.join(" ")}` : normalized;
+}
+
 function estimateCvYearsOfExperience(cvText: string): number {
+  const normalized = normalizeArabicDigits(cvText);
   let maxYears = 0;
   const currentYear = new Date().getFullYear();
 
-  const explicitMatches = cvText.matchAll(/(\d+)\s*\+?\s*(?:سنوات|سنة|عام|أعوام|years?)/gi);
+  if (/(?:خبرة\s*(?:تصل إلى\s*)?(?:سنتين|عامين)|سنتين\s+خبرة|عامين\s+خبرة)/.test(normalized)) {
+    maxYears = Math.max(maxYears, 2);
+  }
+  if (/(?:خبرة\s+سنة\s+واحدة|سنة\s+خبرة)/.test(normalized)) {
+    maxYears = Math.max(maxYears, 1);
+  }
+
+  const explicitMatches = normalized.matchAll(/(\d+)\s*\+?\s*(?:سنوات|سنة|عام|أعوام|years?)/gi);
   for (const match of explicitMatches) {
     const num = Number(match[1]);
     if (!Number.isNaN(num) && num <= 45) {
@@ -113,7 +185,7 @@ function estimateCvYearsOfExperience(cvText: string): number {
   }
 
   let totalRangeYears = 0;
-  const rangeMatches = cvText.matchAll(
+  const rangeMatches = normalized.matchAll(
     /(20\d{2}|19\d{2})\s*[-–—/إلى]+\s*(20\d{2}|19\d{2}|الآن|حتى الآن|present|now)/gi,
   );
   for (const match of rangeMatches) {
@@ -131,13 +203,13 @@ function estimateCvYearsOfExperience(cvText: string): number {
   return Math.max(maxYears, totalRangeYears);
 }
 
-function evaluatePolicyComplianceLocal(
+export function evaluatePolicyComplianceLocal(
   cvText: string,
   policy: HiringPolicy,
 ): PolicyComplianceItem[] {
   if (!isCustomHiringPolicyActive(policy)) return [];
 
-  const cvLower = cvText.toLowerCase();
+  const cvLower = expandBilingualLower(cvText);
   const checks: PolicyComplianceItem[] = [];
   const stopWords = new Set([
     "في",
@@ -152,6 +224,7 @@ function evaluatePolicyComplianceLocal(
     "إذا",
     "لم",
     "تتوفر",
+    "يتوفر",
     "تقل",
     "بشدة",
     "استبعاد",
@@ -163,16 +236,19 @@ function evaluatePolicyComplianceLocal(
     "عمل",
     "ميزة",
     "إضافية",
-    "على",
     "الأقل",
     "مستوى",
     "بمستوى",
     "إجادة",
     "توفر",
+    "شرط",
+    "يجب",
+    "بدون",
+    "حالة",
   ]);
 
   const extractTokens = (text: string) =>
-    text
+    normalizeArabicDigits(text)
       .toLowerCase()
       .split(/[\s،,.;:()/-]+/)
       .map((t) => t.trim())
@@ -282,31 +358,52 @@ function evaluatePolicyComplianceLocal(
   }
 
   for (const mandatory of policy.mandatoryRules) {
+    const normalizedMandatory = normalizeArabicDigits(mandatory);
     const tokens = extractTokens(mandatory);
     const isEnglishDealbreaker =
       mandatory.includes("إنجليز") || mandatory.toLowerCase().includes("english");
-    const isYearsDealbreaker = /\d+\s*سنوات|سنتين|خبرة/.test(mandatory);
+    const yearsMatch = normalizedMandatory.match(/(\d+)\s*(?:سنوات|سنة|عام)/);
+    const requiredRuleYears = yearsMatch
+      ? Number(yearsMatch[1])
+      : /سنتين|عامين/.test(normalizedMandatory)
+        ? 2
+        : policy.minYearsExperience;
+    const isYearsDealbreaker = /\d+\s*(?:سنوات|سنة)|سنتين|خبرة/.test(normalizedMandatory);
 
     let status: PolicyComplianceItem["status"] = "missing";
     let note = "لم يثبت استيفاء هذا الشرط الإلزامي داخل نص السيرة.";
 
-    if (isEnglishDealbreaker && policy.languages.length > 0) {
+    if (isEnglishDealbreaker) {
       const engCheck = checks.find((c) => c.rule.includes("إنجليز"));
       if (engCheck) {
         status = engCheck.status;
         note =
           status === "met"
             ? "المرشح مستوفٍ لشرط اللغة الإنجليزية الإلزامي."
-            : "عدم استيفاء مستوى اللغة الإنجليزية المطلوب يؤثر مباشرة على التقييم.";
+            : "عدم استيفاء مستوى اللغة الإنجليزية المطلوب يؤثر مباشرة على التقييم والترتيب.";
+      } else {
+        const hasEnglishMention = /إنجليزية|انجليزية|إنجليزي|انجليزي|english/i.test(cvText);
+        const hasStrongLevel = /ممتاز|متقدم|جيد جداً|جيد جدا|بطلاقة|fluent|advanced|very good/i.test(
+          cvText,
+        );
+        if (hasEnglishMention && hasStrongLevel) {
+          status = "met";
+          note = "المرشح مستوفٍ لشرط اللغة الإنجليزية الإلزامي.";
+        } else if (hasEnglishMention) {
+          status = "partial";
+          note = "ذُكرت اللغة الإنجليزية بمستوى غير كافٍ مقارنة بالشرط الإلزامي.";
+        }
       }
-    } else if (isYearsDealbreaker && policy.minYearsExperience > 0) {
+    } else if (isYearsDealbreaker && requiredRuleYears > 0) {
       const expYears = estimateCvYearsOfExperience(cvText);
-      if (expYears >= policy.minYearsExperience) {
+      if (expYears >= requiredRuleYears) {
         status = "met";
-        note = `المرشح يمتلك خبرة تقارب ${expYears} سنوات وتستوفي الحد الأدنى.`;
+        note = `المرشح يمتلك خبرة تقارب ${expYears} سنوات وتستوفي الحد الأدنى الإلزامي.`;
       } else if (expYears > 0) {
         status = "partial";
-        note = `الخبرة المقدّرة (${expYears} سنوات) أقل من المدة الإلزامية المطلوبة.`;
+        note = `الخبرة المقدّرة (${expYears} سنوات) أقل من المدة الإلزامية المطلوبة (${requiredRuleYears} سنوات).`;
+      } else {
+        note = `لم يثبت تحقق ${requiredRuleYears} سنوات خبرة في السيرة.`;
       }
     } else {
       const matched = tokens.filter((t) => cvLower.includes(t));
@@ -349,7 +446,7 @@ function evaluatePolicyComplianceLocal(
 }
 
 function buildLocalAnalysis(data: z.infer<typeof inputSchema>): AnalysisResult {
-  const cvLower = data.cv.toLowerCase();
+  const cvLower = expandBilingualLower(data.cv);
   const policy = data.hiringPolicy ?? DEFAULT_HIRING_POLICY;
   const requirementLines = data.requirements
     .split(/\r?\n/)
@@ -367,8 +464,6 @@ function buildLocalAnalysis(data: z.infer<typeof inputSchema>): AnalysisResult {
     "و",
     "لا",
     "تقل",
-    "عن",
-    "على",
     "الأقل",
     "إجادة",
     "إتقان",
@@ -379,18 +474,20 @@ function buildLocalAnalysis(data: z.infer<typeof inputSchema>): AnalysisResult {
     "شهادة",
     "ميزة",
     "إضافية",
+    "فأكثر",
   ]);
 
   const cvLines = data.cv
     .split(/\r?\n/)
     .map((line) => line.replace(/^[\s\-•*]+/, "").trim())
-    .filter((line) => line.length >= 4);
+    .filter((line) => line.length >= 4 && !line.includes("[مرشح مخفي الهوية]"));
 
   const strengths: string[] = [];
   const gaps: string[] = [];
+  const criteriaBreakdown: CriterionBreakdownItem[] = [];
 
   for (const req of requirementLines) {
-    const tokens = req
+    const tokens = normalizeArabicDigits(req)
       .toLowerCase()
       .split(/[\s،,.;:()/-]+/)
       .map((t) => t.trim())
@@ -398,20 +495,51 @@ function buildLocalAnalysis(data: z.infer<typeof inputSchema>): AnalysisResult {
 
     const matchedTokens = tokens.filter((token) => cvLower.includes(token));
     const ratio = tokens.length > 0 ? matchedTokens.length / tokens.length : 0;
-    if (ratio >= 0.35 || matchedTokens.length >= 2) {
-      const evidenceLine = cvLines.find((line) =>
-        matchedTokens.some((tok) => line.toLowerCase().includes(tok)),
-      );
+
+    const scoredLines = cvLines
+      .map((line) => {
+        const lineLower = expandBilingualLower(line);
+        const hits = matchedTokens.filter((tok) => lineLower.includes(tok)).length;
+        return { line, hits };
+      })
+      .sort((a, b) => b.hits - a.hits);
+
+    const bestLine = scoredLines[0]?.hits ? scoredLines[0].line.slice(0, 140) : "";
+
+    if (ratio >= 0.4 || matchedTokens.length >= 2) {
+      const score = Math.min(98, Math.round(74 + ratio * 24));
+      criteriaBreakdown.push({
+        criterion: req,
+        score,
+        status: "met",
+        justification: `استوفى المرشح هذا المعيار بتحقيق تطابق واضح مع عناصره (${matchedTokens.slice(0, 3).join("، ")}).`,
+        evidence_quote: bestLine || "وردت إشارة مباشرة مطابقة داخل السيرة الذاتية.",
+      });
       strengths.push(
-        evidenceLine
-          ? `توافق مع متطلب «${req}» — دليل من السيرة: «${evidenceLine.slice(0, 120)}»`
+        bestLine
+          ? `توافق مع متطلب «${req}» — دليل من السيرة: «${bestLine.slice(0, 120)}»`
           : `وردت إشارة في السيرة تطابق متطلب: ${req}`,
       );
     } else if (matchedTokens.length === 1) {
+      const score = 48;
+      criteriaBreakdown.push({
+        criterion: req,
+        score,
+        status: "partial",
+        justification: `توفر دليل جزئي فقط حول «${matchedTokens[0]}» ولا يكفي لتأكيد استيفاء كامل المعيار.`,
+        evidence_quote: bestLine || `ذكر جزئي للمصطلح (${matchedTokens[0]}) في السيرة.`,
+      });
       gaps.push(
         `لا تتوفر بيانات كافية في السيرة للحكم بدقة على متطلب «${req}» (ذُكر فقط: ${matchedTokens[0]}).`,
       );
     } else {
+      criteriaBreakdown.push({
+        criterion: req,
+        score: 12,
+        status: "missing",
+        justification: "لم يُعثر في السيرة الذاتية المرفقة على دليل صريح يغطي هذا المتطلب.",
+        evidence_quote: "لم يرد اقتباس مطابق في السيرة الذاتية.",
+      });
       gaps.push(`لم يرد دليل مباشر في السيرة الذاتية حول متطلب: ${req}`);
     }
   }
@@ -436,12 +564,13 @@ function buildLocalAnalysis(data: z.infer<typeof inputSchema>): AnalysisResult {
     gaps.push("لم تُرصد فجوات صريحة مقارنة ببنود متطلبات الوظيفة وسياسة الشركة المدخلة.");
   }
 
-  const total = Math.max(requirementLines.length, 1);
-  const directGapCount = gaps.filter(
-    (g) => g.startsWith("لم يرد دليل") || g.startsWith("لا تتوفر بيانات"),
-  ).length;
-  const matchedCount = Math.max(0, requirementLines.length - directGapCount);
-  let matchScore = Math.round((matchedCount / total) * 80 + 15);
+  const criteriaAvg =
+    criteriaBreakdown.length > 0
+      ? Math.round(
+          criteriaBreakdown.reduce((acc, c) => acc + c.score, 0) / criteriaBreakdown.length,
+        )
+      : 55;
+  let matchScore = criteriaAvg;
 
   if (policyCompliance.length > 0) {
     const policyPoints = policyCompliance.reduce((acc, item) => {
@@ -455,24 +584,43 @@ function buildLocalAnalysis(data: z.infer<typeof inputSchema>): AnalysisResult {
     ).length;
     const missingCoreCount = policyCompliance.filter((item) => item.status === "missing").length;
 
-    matchScore = Math.round(matchScore * 0.45 + policyRatio * 100 * 0.55);
+    matchScore = Math.round(matchScore * 0.5 + policyRatio * 100 * 0.5);
     matchScore -=
       missingMandatoryCount * 15 + Math.max(0, missingCoreCount - missingMandatoryCount) * 6;
   }
 
-  matchScore = Math.max(15, Math.min(98, matchScore));
+  const baseScore = Math.max(15, Math.min(98, matchScore));
 
-  const missingItem = policyCompliance.find((c) => c.status === "missing");
-  const firstGap = gaps.find((g) => g.startsWith("لم يرد دليل") || g.startsWith("لا تتوفر بيانات"));
-  const interviewQuestions = [
-    `بناءً على خبراتك المذكورة في السيرة لوظيفة ${data.title}، ما أبرز مهمة نفذتها عملياً وكيف تم قياس نتيجتها؟`,
-    missingItem
-      ? `في ضوء متطلب سياسة الشركة (${missingItem.rule})، ما مدى توفر هذا الشرط لديك عملياً؟`
-      : firstGap
-        ? `لم توضح السيرة تفاصيل كافية حول (${firstGap.replace(/^(لم يرد دليل مباشر في السيرة الذاتية حول متطلب:|لا تتوفر بيانات كافية في السيرة للحكم بدقة على متطلب)\s*/, "")})؛ كيف تغطي هذا الجانب؟`
-        : `ما الأدوات والمنهجيات المذكورة في سيرتك والتي تعتمد عليها في مهام ${data.title}؟`,
-    `عند تطبيق متطلبات الوظيفة المرفقة خلال أول شهر، ما أول أولوية ستبدأ بالتحقق منها بناءً على خبرتك؟`,
-  ];
+  // Generate interview questions specifically anchored to uncovered gaps between CV and requirements
+  const gapCriteria = criteriaBreakdown.filter((c) => c.status !== "met");
+  const gapPolicy = policyCompliance.filter((p) => p.status !== "met");
+  const interviewQuestions: string[] = [];
+
+  for (const item of gapCriteria.slice(0, 3)) {
+    interviewQuestions.push(
+      item.status === "missing"
+        ? `فجوة مرصودة في متطلب «${item.criterion}»: لم يرد في سيرتك تطبيق عملي لهذا البند؛ هل يمكنك مشاركة موقف عملي أو مشروع تغطي به هذا المتطلب؟`
+        : `تحقق من بند «${item.criterion}»: ذكرت السيرة إشارة جزئية فقط (${item.evidence_quote.slice(0, 60)})؛ ما مستوى ممارستك الفعلية لهذا البند؟`,
+    );
+  }
+
+  for (const pol of gapPolicy) {
+    if (interviewQuestions.length >= 4) break;
+    interviewQuestions.push(
+      `فجوة في سياسة الشركة (${pol.rule}): ${pol.note} كيف تستطيع استيفاء هذا الشرط عملياً عند المباشرة؟`,
+    );
+  }
+
+  if (interviewQuestions.length < 3) {
+    interviewQuestions.push(
+      `في مهام ${data.title}، ما أصعب تحدٍ واجهته مرتبطاً بمتطلبات الوظيفة وكيف تعاملت معه بالخطوات والنتائج؟`,
+    );
+  }
+  while (interviewQuestions.length < 3) {
+    interviewQuestions.push(
+      `كيف تخطط لتطبيق متطلبات ${data.title} خلال الشهر الأول وفق أولويات العمل المعلنة؟`,
+    );
+  }
 
   const handbookLines = data.handbook
     .split(/\r?\n/)
@@ -497,32 +645,160 @@ function buildLocalAnalysis(data: z.infer<typeof inputSchema>): AnalysisResult {
           days_3_5: days35.length > 0 ? days35 : ["غير مذكور في دليل العمل المرفق"],
         };
 
+  return applyHiringPolicyToAnalysis(
+    {
+      match_score: baseScore,
+      strengths: strengths.slice(0, 8),
+      gaps: gaps.slice(0, 8),
+      interview_questions: interviewQuestions.slice(0, 5),
+      onboarding,
+      policy_compliance: policyCompliance,
+      criteria_breakdown: criteriaBreakdown,
+    },
+    policy,
+    data.cv,
+  );
+}
+
+const STATUS_RANK: Record<PolicyComplianceItem["status"], number> = {
+  missing: 0,
+  partial: 1,
+  met: 2,
+};
+
+export function applyHiringPolicyToAnalysis(
+  result: AnalysisResult,
+  policy: HiringPolicy,
+  cvText: string,
+): AnalysisResult {
+  if (!isCustomHiringPolicyActive(policy)) {
+    return {
+      ...result,
+      match_score: Math.max(0, Math.min(100, Math.round(result.match_score))),
+      policy_compliance: [],
+    };
+  }
+
+  const localChecks = evaluatePolicyComplianceLocal(cvText, policy);
+  const aiChecks = result.policy_compliance;
+
+  const mergedChecks: PolicyComplianceItem[] = localChecks.map((localItem) => {
+    const cleanRuleCore = localItem.rule.replace(/^شرط إلزامي:\s*/, "").trim();
+    const matchedAi = aiChecks.find((aiItem) => {
+      const aiCore = aiItem.rule.replace(/^شرط إلزامي:\s*/, "").trim();
+      return (
+        aiItem.rule === localItem.rule ||
+        aiCore === cleanRuleCore ||
+        aiCore.includes(cleanRuleCore.slice(0, 12)) ||
+        cleanRuleCore.includes(aiCore.slice(0, 12))
+      );
+    });
+
+    if (!matchedAi) return localItem;
+
+    // Preserve deterministic "missing" when a verifiable rule (years/language/mandatory) is absent,
+    // otherwise take the stricter status so AI cannot inflate past hard company rules.
+    const finalStatus =
+      STATUS_RANK[localItem.status] <= STATUS_RANK[matchedAi.status]
+        ? localItem.status
+        : matchedAi.status;
+
+    return {
+      rule: localItem.rule,
+      status: finalStatus,
+      note: matchedAi.note.trim() || localItem.note,
+    };
+  });
+
+  if (mergedChecks.length === 0) {
+    return result;
+  }
+
+  const metCount = mergedChecks.filter((c) => c.status === "met").length;
+  const partialCount = mergedChecks.filter((c) => c.status === "partial").length;
+  const missingMandatory = mergedChecks.filter(
+    (c) => c.status === "missing" && c.rule.startsWith("شرط إلزامي:"),
+  );
+  const missingCore = mergedChecks.filter(
+    (c) =>
+      c.status === "missing" &&
+      !c.rule.startsWith("شرط إلزامي:") &&
+      !c.rule.startsWith("ملاحظات سياسة الشركة"),
+  );
+  const missingNotes = mergedChecks.filter(
+    (c) => c.status === "missing" && c.rule.startsWith("ملاحظات سياسة الشركة"),
+  );
+
+  const complianceScore = Math.round(((metCount + partialCount * 0.5) / mergedChecks.length) * 100);
+  let calibrated = Math.round(result.match_score * 0.55 + complianceScore * 0.45);
+  calibrated -=
+    missingMandatory.length * 22 +
+    missingCore.length * 9 +
+    missingNotes.length * 3 +
+    partialCount * 3;
+
+  if (missingMandatory.length > 0) {
+    calibrated = Math.min(calibrated, 45);
+  } else if (
+    missingCore.length >= 2 ||
+    (mergedChecks.length > 0 && missingCore.length / mergedChecks.length >= 0.5)
+  ) {
+    calibrated = Math.min(calibrated, 58);
+  } else if (missingCore.length === 1) {
+    calibrated = Math.min(calibrated, 76);
+  }
+
+  calibrated = Math.max(12, Math.min(98, calibrated));
+
+  const updatedGaps = [...result.gaps];
+  for (const missed of [...missingMandatory, ...missingCore]) {
+    const core = missed.rule.replace(/^شرط إلزامي:\s*/, "").trim();
+    const alreadyMentioned = updatedGaps.some((g) => g.includes(core));
+    if (!alreadyMentioned) {
+      updatedGaps.unshift(`عدم استيفاء بند سياسة الشركة (${missed.rule}): ${missed.note}`);
+    }
+  }
+
   return {
-    match_score: matchScore,
-    strengths: strengths.slice(0, 8),
-    gaps: gaps.slice(0, 8),
-    interview_questions: interviewQuestions,
-    onboarding,
-    policy_compliance: policyCompliance,
+    ...result,
+    match_score: calibrated,
+    gaps: updatedGaps.slice(0, 8),
+    policy_compliance: mergedChecks,
   };
 }
 
-async function evaluateSingleCandidate(data: z.infer<typeof inputSchema>): Promise<AnalysisResult> {
+async function evaluateSingleCandidate(data: z.infer<typeof inputSchema>): Promise<{
+  result: AnalysisResult;
+  redactedCategories: string[];
+}> {
+  const redaction = redactCandidatePiiForModel({
+    cvText: data.cv,
+    ...(data.candidateName ? { candidateName: data.candidateName } : {}),
+  });
+  const modelSafeData = {
+    ...data,
+    cv: redaction.sanitizedText || data.cv,
+  };
+
   if (!process.env["LOVABLE_API_KEY"]?.trim()) {
-    return buildLocalAnalysis(data);
+    return {
+      result: buildLocalAnalysis(modelSafeData),
+      redactedCategories: redaction.removedCategories,
+    };
   }
 
-  const policy = data.hiringPolicy ?? DEFAULT_HIRING_POLICY;
+  const policy = modelSafeData.hiringPolicy ?? DEFAULT_HIRING_POLICY;
   const formattedPolicy = formatHiringPolicyForPrompt(policy);
   const policyActive = isCustomHiringPolicyActive(policy);
 
   const { generateResponse } = await import("@lovable.dev/ai-gateway");
   const res = await generateResponse({
     model: "openai/gpt-6-astra",
-    instructions: `أنت خبير موارد بشرية. حلّل السيرة الذاتية مقابل الوصف الوظيفي وسياسة التوظيف الخاصة بالشركة بدقة تامة ودون اختلاق أي معلومة غير موجودة صراحة في النصوص المدخلة:
+    instructions: `أنت خبير موارد بشرية. حلّل السيرة الذاتية المجرّدة من البيانات الشخصية مقابل الوصف الوظيفي وسياسة التوظيف الخاصة بالشركة بدقة تامة ودون اختلاق أي معلومة غير موجودة صراحة في النصوص المدخلة:
 - اعتمد حصرياً على نصوص (متطلبات الوظيفة، السيرة الذاتية، سياسة التوظيف، ومقتطف دليل العمل الداخلي). يُمنع منعاً باتاً اختلاق مهارات أو شهادات أو سياسات أو مهام من خارج المدخلات.
 - match_score رقم من 0 إلى 100.
-- اربط كل نقطة في strengths وgaps بدليل صريح ومباشر من السيرة الذاتية أو متطلبات الوظيفة (واقتبس الإشارة عند وجودها).
+- في criteria_breakdown قدّم تفصيلاً مستقلاً لكل معيار من متطلبات الوظيفة يتضمن: criterion (نص المعيار)، score (من 0 إلى 100)، status (met أو partial أو missing)، justification (تبرير واضح بالعربية لسبب الدرجة)، وevidence_quote (اقتباس حرفي مباشر من السيرة الذاتية كدليل، أو "لم يرد اقتباس مطابق في السيرة الذاتية" عند عدم توفره).
+- اربط كل نقطة في strengths وgaps بدليل صريح ومباشر من السيرة الذاتية أو متطلبات الوظيفة.
 - إذا لم تتوفر بيانات كافية للحكم بدقة على متطلب أو بند معين، اكتب بوضوح: "لا تتوفر بيانات كافية في السيرة المرفقة للحكم بدقة" بدلاً من التخمين.
 - ${
       policyActive
@@ -530,9 +806,9 @@ async function evaluateSingleCandidate(data: z.infer<typeof inputSchema>): Promi
         : "إذا لم توجد سياسة مخصصة للشركة فاجعل policy_compliance مصفوفة فارغة []."
     }
 - في policy_compliance أدرج فحصاً واضحاً لكل قاعدة في سياسة التوظيف (المؤهل العلمي، سنوات الخبرة، اللغات، الشروط الإلزامية) مع status بقيمة met أو partial أو missing وnote توضح الدليل المباشر من السيرة أو عدم توفره.
-- اكتب 3 أسئلة مقابلة بالضبط مستندة إلى السيرة والفجوات المرصودة.
+- في interview_questions اكتب 3 إلى 5 أسئلة مقابلة مبنية مباشرة على الفجوات ونقاط النقص المكتشفة بين السيرة الذاتية ومتطلبات الوظيفة وسياسة الشركة.
 - خطة التهيئة للأسبوع الأول (days_1_2 وdays_3_5): اعتمد حصرياً على ما ورد في "مقتطف دليل العمل الداخلي". إذا كان المقتطف فارغاً أو لا يغطي يوماً أو إجراءً معيناً في أيام 1-2 أو 3-5، فاكتب صراحة في تلك المصفوفة: "غير مذكور في دليل العمل المرفق" ولا تخترع أي إجراءات بديلة. اكتب كل النصوص بالعربية.`,
-    input: `المسمى الوظيفي:\n${data.title}\n\nالوصف الوظيفي ومتطلبات الوظيفة:\n${data.requirements}\n\nسياسة التوظيف الخاصة بالشركة:\n${formattedPolicy}\n\nالسيرة الذاتية:\n${data.cv}\n\nمقتطف دليل العمل الداخلي:\n${data.handbook || "(فارغ)"}`,
+    input: `المسمى الوظيفي:\n${modelSafeData.title}\n\nالوصف الوظيفي ومتطلبات الوظيفة:\n${modelSafeData.requirements}\n\nسياسة التوظيف الخاصة بالشركة:\n${formattedPolicy}\n\nالسيرة الذاتية (بعد إخفاء الاسم والصورة والجنس والعمر والحالة الاجتماعية):\n${modelSafeData.cv}\n\nمقتطف دليل العمل الداخلي:\n${modelSafeData.handbook || "(فارغ)"}`,
     text: { format: { type: "json_schema", name: "cv_analysis", schema, strict: true } },
   } as never);
 
@@ -556,16 +832,53 @@ async function evaluateSingleCandidate(data: z.infer<typeof inputSchema>): Promi
   if (!parsed.success) {
     throw new Error("أعاد النموذج نتيجة غير مكتملة البنية.");
   }
-  return { ...parsed.data, match_score: Math.round(parsed.data.match_score) };
+
+  const localFallbackBreakdown = buildLocalAnalysis(modelSafeData).criteria_breakdown;
+  const finalCriteria =
+    parsed.data.criteria_breakdown.length > 0
+      ? parsed.data.criteria_breakdown.map((item) => ({
+          ...item,
+          score: Math.max(0, Math.min(100, Math.round(item.score))),
+        }))
+      : localFallbackBreakdown;
+
+  return {
+    result: applyHiringPolicyToAnalysis(
+      {
+        ...parsed.data,
+        match_score: Math.round(parsed.data.match_score),
+        criteria_breakdown: finalCriteria,
+      },
+      policy,
+      modelSafeData.cv,
+    ),
+    redactedCategories: redaction.removedCategories,
+  };
 }
 
 export const analyzeCv = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => d)
   .handler(
     async ({
       data,
+      context,
     }): Promise<{ ok: true; result: AnalysisResult } | { ok: false; error: string }> => {
       try {
+        const store = await import("@/lib/security-store.server");
+        const claims = context.claims as unknown as Record<string, unknown>;
+        const { role } = await store.ensureAuthenticatedProfile({
+          userId: context.userId,
+          email: typeof claims["email"] === "string" ? claims["email"] : "",
+          fullName: typeof claims["full_name"] === "string" ? claims["full_name"] : "مستخدم نخبة",
+          avatarUrl: null,
+        });
+        if (role === "viewer") {
+          return {
+            ok: false,
+            error: "ليس لديك صلاحية لتحليل السير الذاتية أو رفعها ضمن هذه الشركة.",
+          };
+        }
         const parsed = inputSchema.safeParse(data);
         if (!parsed.success) {
           return {
@@ -582,7 +895,7 @@ export const analyzeCv = createServerFn({ method: "POST" })
             error: "يرجى التأكد من أن متطلبات الوظيفة والسيرة الذاتية لا تقل عن 30 حرفاً لكل منهما.",
           };
         }
-        const result = await evaluateSingleCandidate(parsed.data);
+        const { result } = await evaluateSingleCandidate(parsed.data);
         return { ok: true, result };
       } catch (e) {
         console.error("analyzeCv failed", e);
@@ -592,12 +905,28 @@ export const analyzeCv = createServerFn({ method: "POST" })
   );
 
 export const analyzeCvBatch = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => d)
   .handler(
     async ({
       data,
+      context,
     }): Promise<{ ok: true; results: BatchCandidateResult[] } | { ok: false; error: string }> => {
       try {
+        const store = await import("@/lib/security-store.server");
+        const claims = context.claims as unknown as Record<string, unknown>;
+        const { role } = await store.ensureAuthenticatedProfile({
+          userId: context.userId,
+          email: typeof claims["email"] === "string" ? claims["email"] : "",
+          fullName: typeof claims["full_name"] === "string" ? claims["full_name"] : "مستخدم نخبة",
+          avatarUrl: null,
+        });
+        if (role === "viewer") {
+          return {
+            ok: false,
+            error: "ليس لديك صلاحية لتحليل السير الذاتية أو رفعها ضمن هذه الشركة.",
+          };
+        }
         const parsed = batchInputSchema.safeParse(data);
         if (!parsed.success) {
           return {
@@ -625,11 +954,12 @@ export const analyzeCvBatch = createServerFn({ method: "POST" })
 
         const evaluated = await Promise.all(
           parsed.data.candidates.map(async (candidate) => {
-            const result = await evaluateSingleCandidate({
+            const { result, redactedCategories } = await evaluateSingleCandidate({
               title: parsed.data.title,
               requirements: parsed.data.requirements,
               handbook: parsed.data.handbook,
               cv: candidate.cv,
+              candidateName: candidate.candidateName,
               ...(parsed.data.hiringPolicy ? { hiringPolicy: parsed.data.hiringPolicy } : {}),
             });
             return {
@@ -637,6 +967,7 @@ export const analyzeCvBatch = createServerFn({ method: "POST" })
               candidateName: candidate.candidateName,
               cv: candidate.cv,
               result,
+              redactedCategories,
             };
           }),
         );
@@ -800,6 +1131,7 @@ function evaluateAnswerLocally(
 }
 
 export const evaluateCandidateAnswer = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => d)
   .handler(
     async ({
